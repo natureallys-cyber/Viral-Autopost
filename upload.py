@@ -75,9 +75,11 @@ def is_duplicate_caption(candidate, past_captions):
 
 
 def get_active_gemini_models():
-    fallback_models = [
-        "gemini-3-flash-preview",
-        "gemini-3.1-flash-lite-preview",
+    free_tier_priority = [
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
         "gemini-2.5-flash",
     ]
     try:
@@ -85,24 +87,23 @@ def get_active_gemini_models():
         res = requests.get(url, timeout=30)
         if res.status_code == 200:
             models = res.json().get("models", [])
-            valid = []
-            blocked_keywords = ("audio", "tts", "image", "robotics", "computer-use", "customtools")
-            for m in models:
-                methods = m.get("supportedGenerationMethods", [])
-                name = m.get("name", "").replace("models/", "")
+            available_names = {
+                m.get("name", "").replace("models/", "")
+                for m in models
+                if "generateContent" in m.get("supportedGenerationMethods", [])
+            }
+            ordered = [m for m in free_tier_priority if m in available_names]
+            blocked_keywords = ("omni", "audio", "tts", "image", "robotics", "computer-use", "customtools", "exp")
+            for name in sorted(available_names, reverse=True):
                 lower_name = name.lower()
-                if "generateContent" in methods and "flash" in lower_name:
+                if "flash" in lower_name and name not in ordered:
                     if not any(bad in lower_name for bad in blocked_keywords):
-                        valid.append(name)
-            if valid:
-                valid.sort(
-                    key=lambda x: (x.split("-")[1] if len(x.split("-")) > 1 else "", "lite" not in x),
-                    reverse=True,
-                )
-                return valid[:4]
+                        ordered.append(name)
+            if ordered:
+                return ordered[:4]
     except Exception as e:
         print("Model list fetch warning:", e)
-    return fallback_models
+    return free_tier_priority[:4]
 
 
 def upload_video_to_gemini(local_path, mime_type, display_name):
@@ -207,18 +208,21 @@ def generate_unique_video_caption(local_path, mime_type, original_name, past_cap
 
             for model_name in active_models:
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
-                res = requests.post(url, json=payload, timeout=90)
-                if res.status_code == 200:
-                    data = res.json()
-                    caption = data["candidates"][0]["content"]["parts"][0]["text"].strip().strip('"\' ')
-                    if caption:
-                        caption = enforce_lowercase_hashtags(caption)
-                        if not is_duplicate_caption(caption, past_captions):
-                            return caption
-                        print(f"Attempt {attempt + 1}: Similar opening detected, regenerating...")
-                        break
-                else:
-                    print(f"Gemini ({model_name}) Warning:", res.status_code, res.text[:200])
+                try:
+                    res = requests.post(url, json=payload, timeout=180)
+                    if res.status_code == 200:
+                        data = res.json()
+                        caption = data["candidates"][0]["content"]["parts"][0]["text"].strip().strip('"\' ')
+                        if caption:
+                            caption = enforce_lowercase_hashtags(caption)
+                            if not is_duplicate_caption(caption, past_captions):
+                                return caption
+                            print(f"Attempt {attempt + 1}: Similar opening detected, regenerating...")
+                            break
+                    else:
+                        print(f"Gemini ({model_name}) Warning:", res.status_code, res.text[:200])
+                except Exception as model_err:
+                    print(f"Gemini ({model_name}) Timeout/Error:", model_err)
     except Exception as e:
         print("Gemini Caption Error:", e)
     finally:
