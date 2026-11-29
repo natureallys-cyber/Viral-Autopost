@@ -74,6 +74,37 @@ def is_duplicate_caption(candidate, past_captions):
     return False
 
 
+def get_active_gemini_models():
+    fallback_models = [
+        "gemini-3-flash-preview",
+        "gemini-3.1-flash-lite-preview",
+        "gemini-2.5-flash",
+    ]
+    try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_API_KEY}"
+        res = requests.get(url, timeout=30)
+        if res.status_code == 200:
+            models = res.json().get("models", [])
+            valid = []
+            blocked_keywords = ("audio", "tts", "image", "robotics", "computer-use", "customtools")
+            for m in models:
+                methods = m.get("supportedGenerationMethods", [])
+                name = m.get("name", "").replace("models/", "")
+                lower_name = name.lower()
+                if "generateContent" in methods and "flash" in lower_name:
+                    if not any(bad in lower_name for bad in blocked_keywords):
+                        valid.append(name)
+            if valid:
+                valid.sort(
+                    key=lambda x: (x.split("-")[1] if len(x.split("-")) > 1 else "", "lite" not in x),
+                    reverse=True,
+                )
+                return valid[:4]
+    except Exception as e:
+        print("Model list fetch warning:", e)
+    return fallback_models
+
+
 def upload_video_to_gemini(local_path, mime_type, display_name):
     file_size = os.path.getsize(local_path)
     start_url = f"https://generativelanguage.googleapis.com/upload/v1beta/files?key={GEMINI_API_KEY}"
@@ -142,6 +173,9 @@ def generate_unique_video_caption(local_path, mime_type, original_name, past_cap
         "Write a punchy, authentic reaction line that makes viewers want to share this video with a friend.",
     ]
 
+    active_models = get_active_gemini_models()
+    print("Using Gemini models:", active_models)
+
     gemini_file_name = None
     try:
         gemini_file_name, file_uri = upload_video_to_gemini(local_path, mime_type, original_name)
@@ -171,7 +205,7 @@ def generate_unique_video_caption(local_path, mime_type, original_name, past_cap
                 },
             }
 
-            for model_name in ["gemini-2.5-flash", "gemini-2.5-flash-lite"]:
+            for model_name in active_models:
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
                 res = requests.post(url, json=payload, timeout=90)
                 if res.status_code == 200:
